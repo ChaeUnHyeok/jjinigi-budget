@@ -101,6 +101,12 @@ tr:nth-child(even) td{background:#FAFBFC;}
 .result-row:last-child{border-bottom:none;}
 .result-row.bold{font-weight:800;font-size:15px;}
 
+/* 적정선(페이스) 바 */
+.pace-bar{position:relative;}
+.pace-bar .pace-zone{position:absolute;left:0;top:0;bottom:0;border-radius:99px;background:#C9CFDD;}
+.pace-bar .progress-fill,.pace-bar .mini-progress-fill{position:relative;}
+.pace-bar .pace-mark{position:absolute;top:-4px;bottom:-4px;width:2px;margin-left:-1px;border-radius:1px;box-shadow:0 0 0 1px var(--card);}
+
 /* 집계 테이블 */
 .agg-table{width:100%;border-collapse:collapse;font-size:12px;margin-top:12px;}
 .agg-table th{background:var(--bg);padding:5px 8px;color:var(--sub);font-weight:600;border-bottom:1px solid var(--border);text-align:left;}
@@ -161,7 +167,6 @@ tr:nth-child(even) td{background:#FAFBFC;}
 
 <div id="content">
   <div id="tab-summary" class="tab-panel active">
-    <div class="card" id="summary-goal" style="border-left:4px solid var(--yellow);margin-bottom:14px"></div>
     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:14px" id="summary-cards"></div>
   </div>
 
@@ -239,7 +244,7 @@ tr:nth-child(even) td{background:#FAFBFC;}
       <div class="card-title">새 항목 추가</div>
       <div class="grid-form">
         <div><label class="field-label">날짜</label><input type="date" id="pk-date"/></div>
-        <div><label class="field-label">사람</label><select id="pk-person"><option>공동</option><option>지윤</option><option>운혁</option><option>이월잔액</option></select></div>
+        <div><label class="field-label">사람</label><select id="pk-person"><option>공동</option><option>지윤</option><option>운혁</option><option>이월잔액</option><option>대출 상환(350)</option></select></div>
         <div><label class="field-label">내용</label><input type="text" id="pk-desc" placeholder="내용 입력"/></div>
         <div><label class="field-label">수입(원)</label><input type="number" id="pk-income" placeholder="0"/></div>
         <div><label class="field-label">지출(원)</label><input type="number" id="pk-expense" placeholder="0"/></div>
@@ -262,8 +267,10 @@ tr:nth-child(even) td{background:#FAFBFC;}
 <script>
 const API="https://script.google.com/macros/s/AKfycbzMRn_m206G9_Bf2SuqFJFsEXxTAuCQV7MmMK3DfoyEvKcmGTIbQnDjBgOyjrV_wY0F/exec";
 const POCKET_LIMIT=300000;
-const GOAL_AMOUNT=75731000;
-const GOAL_DATE='2026-09-30';
+const PACE_DAYS=30;               // 적정선: 한 달을 30일로 보고 하루 1/30씩 이동
+const INTEREST_START='2026-12';   // 중도금 이자 기본값을 넣기 시작하는 월
+const INTEREST_DEFAULT=200000;
+const INTEREST_NOTE='상환하면서 점차 줄어들 것 / 우리은행에 매달 20만 원씩 넣어두기';
 
 const DEFAULT_PLAN={
   income:{woonSalary:0,woonBonus:0,jiyunSalary:0,jiyunBonus:0},
@@ -291,6 +298,19 @@ const today=()=>new Date().toISOString().slice(0,10);
 const thisMonth=()=>new Date().toISOString().slice(0,7);
 const sum=(arr,key)=>arr.reduce((s,r)=>s+num(r[key]||0),0);
 const deepCopy=o=>JSON.parse(JSON.stringify(o));
+
+// 중도금 이자: 시작 월 이후인데 아직 값/비고가 없으면 기본값을 채움 (직접 고친 값은 유지)
+function applyInterestDefault(m,plan){
+  if(m<INTEREST_START) return plan;
+  plan.housing=plan.housing||{};
+  plan.notes=plan.notes||{};
+  if(plan.housing.interest===undefined) plan.housing.interest=INTEREST_DEFAULT;
+  if(plan.notes.housing_interest===undefined) plan.notes.housing_interest=INTEREST_NOTE;
+  return plan;
+}
+// 차 할부금: 상환 완료. 실제 납부 기록이 있는 지난 달에만 남겨 과거 정산이 틀어지지 않게 함
+const hasCarInstall=d=>d.woon.some(r=>r['세부구분']==='차 할부금');
+const carInstallOf=d=>hasCarInstall(d)?num((d.plan.transport||{}).carInstall):0;
 
 function getMonthData(m){
   if(!monthData[m]) monthData[m]={plan:deepCopy(DEFAULT_PLAN),living:[],jiyun:[],woon:[],parking:[],settleExtra:{jiExtra:0,woExtra:0},comments:{}};
@@ -348,6 +368,7 @@ async function loadMonthData(m){
   ]);
   if(!monthData[m]) monthData[m]={plan:deepCopy(DEFAULT_PLAN),living:[],jiyun:[],woon:[],parking:[],settleExtra:{jiExtra:0,woExtra:0},comments:{}};
   if(plan){ monthData[m].plan={...deepCopy(DEFAULT_PLAN),...plan,notes:plan.notes||{}}; }
+  applyInterestDefault(m,monthData[m].plan);
   if(living) monthData[m].living=living;
   if(jiyun) monthData[m].jiyun=jiyun;
   if(woon) monthData[m].woon=woon;
@@ -409,13 +430,13 @@ async function addMonth(){
   if(months.includes(input)){alert('이미 있는 월입니다.');return;}
 
   // 가장 가까운 이전 달 계획 복사
-  const sorted=[...months].sort();
+  const prevMonth=[...months].sort().filter(m=>m<input).pop();
   let prevPlan=deepCopy(DEFAULT_PLAN);
-  for(let i=sorted.length-1;i>=0;i--){
-    if(sorted[i]<input&&monthData[sorted[i]]){
-      prevPlan=deepCopy(monthData[sorted[i]].plan);break;
-    }
+  if(prevMonth){
+    if(!monthData[prevMonth]) await loadMonthData(prevMonth); // 아직 안 열어본 달이면 먼저 불러오기
+    prevPlan=deepCopy(monthData[prevMonth].plan);
   }
+  applyInterestDefault(input,prevPlan);
   months.push(input);months.sort();
   monthData[input]={plan:prevPlan,living:[],jiyun:[],woon:[],parking:[]};
   await saveData(KEY.months,months);
@@ -441,15 +462,29 @@ function amountCardHTML(label,amount,color,bg,sub=''){
     ${sub?`<div class="sub">${sub}</div>`:''}
   </div>`;
 }
+// ── 적정선 위치(%): 하루 1/30씩 이동, 지난 달은 100, 다음 달은 0 ──
+function pacePos(){
+  const n=new Date(), nowMonth=n.getFullYear()+'-'+String(n.getMonth()+1).padStart(2,'0');
+  if(currentMonth<nowMonth) return 100;
+  if(currentMonth>nowMonth) return 0;
+  return Math.min(100,Math.round(n.getDate()/PACE_DAYS*100));
+}
+// 바 + 오늘 적정선 표시 (cls: 'progress' 또는 'mini-progress')
+function paceBarHTML(cls,p,color,pace=true){
+  const fill=`<div class="${cls}-fill" style="width:${p}%;background:${color}"></div>`;
+  if(!pace) return `<div class="${cls}-bar">${fill}</div>`;
+  const pos=pacePos();
+  return `<div class="${cls}-bar pace-bar"><div class="pace-zone" style="width:${pos}%"></div>${fill}<div class="pace-mark" style="left:${pos}%;background:${color}"></div></div>`;
+}
+
 function progressHTML(used,total,color){
   const p=total>0?Math.min(100,Math.round(used/total*100)):0;
-  const bc=p>90?'var(--red)':p>70?'var(--yellow)':color;
   const remain=total-used;
   const remainHTML=remain<0
     ? `<span style="color:var(--red);font-weight:700">-${fmt(Math.abs(remain))}원 초과</span>`
     : `${fmt(remain)}원`;
   return `<div class="progress-info"><span>${fmt(used)}원 사용</span><span>${p}%</span></div>
-    <div class="progress-bar"><div class="progress-fill" style="width:${Math.min(p,100)}%;background:${bc}"></div></div>
+    ${paceBarHTML('progress',p,color)}
     <div class="progress-sub">전체 ${fmt(total)}원 | 잔여 ${remainHTML}</div>`;
 }
 function spendingInfoHTML(used,support,color){
@@ -458,16 +493,17 @@ function spendingInfoHTML(used,support,color){
     <span style="color:var(--sub)">지원금 <strong>${fmt(support)}원</strong></span>
   </div>`;
 }
-function miniProgressHTML(label,used,total,color){
+// pace=true 이면 적정선 표시 (용돈에만 사용)
+function miniProgressHTML(label,used,total,color,pace=false){
   const p=total>0?Math.min(100,Math.round(used/total*100)):0;
-  const bc=p>90?'var(--red)':p>70?'var(--yellow)':color;
+  const bc=pace?color:p>90?'var(--red)':p>70?'var(--yellow)':color;
   const remain=total-used;
   const remainHTML=remain<0
     ? `<span style="color:var(--red);font-weight:700">-${fmt(Math.abs(remain))}원 초과</span>`
     : `<span>잔여 ${fmt(remain)}원</span>`;
   return `<div>
     <div class="mini-progress-label"><span style="color:var(--sub);font-size:11px">${label}</span><span style="color:${bc};font-weight:700;font-size:11px">${p}%</span></div>
-    <div class="mini-progress-bar"><div class="mini-progress-fill" style="width:${p}%;background:${bc}"></div></div>
+    ${paceBarHTML('mini-progress',p,bc,pace)}
     <div style="font-size:10px;color:var(--sub);margin-top:2px">${fmt(used)} / ${fmt(total)}원 | ${remainHTML}</div>
   </div>`;
 }
@@ -538,37 +574,16 @@ function renderSummary(){
   const ti=num(p.income.woonSalary)+num(p.income.woonBonus)+num(p.income.jiyunSalary)+num(p.income.jiyunBonus);
   const livUsed=sum(d.living,'금액'),livPlan=num(p.living.food)+num(p.living.daily);
   const livSup=d.living.filter(r=>r['지원금여부']==='O').reduce((s,r)=>s+num(r['금액']),0);
-  const jiPlan=num(p.housing.rent)+num(p.housing.management)+num(p.housing.water)+num(p.housing.internet)+num(p.transport.eungpass)+num(p.health.jiyunInsure)+num(p.health.jiyunPilates)+num(p.savings.jiyunJT)+num(p.pocket.jiyun);
+  const jiPlan=num(p.housing.rent)+num(p.housing.management)+num(p.housing.water)+num(p.housing.internet)+num(p.housing.interest)+num(p.transport.eungpass)+num(p.health.jiyunInsure)+num(p.health.jiyunPilates)+num(p.savings.jiyunJT)+num(p.pocket.jiyun);
   const jiUsed=sum(d.jiyun,'금액'),jiSup=d.jiyun.filter(r=>r['지원금여부']==='O').reduce((s,r)=>s+num(r['금액']),0);
   const jiEssUsed=d.jiyun.filter(r=>r['필수지출여부']==='O').reduce((s,r)=>s+num(r['금액']),0);
   const jiPktUsed=d.jiyun.filter(r=>r['필수지출여부']==='X').reduce((s,r)=>s+num(r['금액']),0);
-  const woPlan=num(p.transport.gas)+num(p.transport.carInstall)+num(p.transport.carMaint)+num(p.health.woonInsure)+num(p.health.woonSoccer)+num(p.health.woonPilates)+num(p.savings.woonJT)+num(p.pocket.woon);
+  const woPlan=num(p.transport.gas)+carInstallOf(d)+num(p.transport.carMaint)+num(p.health.woonInsure)+num(p.health.woonSoccer)+num(p.health.woonPilates)+num(p.savings.woonJT)+num(p.pocket.woon);
   const woUsed=sum(d.woon,'금액'),woSup=d.woon.filter(r=>r['지원금여부']==='O').reduce((s,r)=>s+num(r['금액']),0);
   const woEssUsed=d.woon.filter(r=>r['필수지출여부']==='O').reduce((s,r)=>s+num(r['금액']),0);
   const woPktUsed=d.woon.filter(r=>r['필수지출여부']==='X').reduce((s,r)=>s+num(r['금액']),0);
   const pkRows=d.parking,pkBal=pkRows.length>0?num(pkRows[pkRows.length-1]['잔액']):0;
   const pkIn=pkRows.filter(r=>r['사람']!=='이월잔액').reduce((s,r)=>s+num(r['수입']),0),pkOut=pkRows.reduce((s,r)=>s+num(r['지출']),0);
-
-  // 목표 배너
-  const goalPct=Math.min(100,Math.round(pkBal/GOAL_AMOUNT*100));
-  const goalBar=goalPct>90?'var(--green)':goalPct>50?'var(--accent)':'var(--yellow)';
-  const goalEl=document.getElementById('summary-goal');
-  if(goalEl){
-    goalEl.innerHTML=`
-      <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:10px;flex-wrap:wrap;gap:8px">
-        <div>
-          <div style="font-weight:800;font-size:16px">🎯 ${GOAL_DATE.slice(0,4)}년 ${GOAL_DATE.slice(5,7)}월 ${GOAL_DATE.slice(8,10)}일까지</div>
-          <div style="font-size:13px;color:var(--sub);margin-top:2px">목표 <strong style="color:var(--text)">${fmt(GOAL_AMOUNT)}원</strong></div>
-        </div>
-        <div style="text-align:right">
-          <div style="font-size:22px;font-weight:800;color:${goalBar}">${fmt(pkBal)}원</div>
-          <div style="font-size:12px;color:var(--sub)">목표의 ${goalPct}%</div>
-        </div>
-      </div>
-      <div class="progress-bar"><div class="progress-fill" style="width:${goalPct}%;background:${goalBar}"></div></div>
-      <div style="font-size:11px;color:var(--sub);margin-top:4px">잔여 ${fmt(Math.max(0,GOAL_AMOUNT-pkBal))}원</div>
-    `;
-  }
 
   document.getElementById('summary-cards').innerHTML=`
     <div class="card" style="border-top:3px solid var(--accent)">
@@ -579,7 +594,7 @@ function renderSummary(){
       <div class="mini-grid">
         <div style="font-size:12px;font-weight:700;color:var(--sub);grid-column:1/-1;margin-bottom:-4px">세부 현황</div>
         ${miniProgressHTML('📌 필수지출',jiEssUsed,Math.max(jiPlan-POCKET_LIMIT,1),'var(--accent)')}
-        ${miniProgressHTML('💳 용돈',jiPktUsed,POCKET_LIMIT,'var(--jiyun)')}
+        ${miniProgressHTML('💳 용돈',jiPktUsed,POCKET_LIMIT,'var(--jiyun)',true)}
       </div>
     </div>
     <div class="card" style="border-top:3px solid var(--woon)">
@@ -587,7 +602,7 @@ function renderSummary(){
       <div class="mini-grid">
         <div style="font-size:12px;font-weight:700;color:var(--sub);grid-column:1/-1;margin-bottom:-4px">세부 현황</div>
         ${miniProgressHTML('📌 필수지출',woEssUsed,Math.max(woPlan-POCKET_LIMIT,1),'var(--accent)')}
-        ${miniProgressHTML('💳 용돈',woPktUsed,POCKET_LIMIT,'var(--woon)')}
+        ${miniProgressHTML('💳 용돈',woPktUsed,POCKET_LIMIT,'var(--woon)',true)}
       </div>
     </div>
     <div class="card" style="border-top:3px solid var(--yellow)">
@@ -614,7 +629,7 @@ function renderPlan(){
 
   const ti=num(inc.woonSalary)+num(inc.woonBonus)+num(inc.jiyunSalary)+num(inc.jiyunBonus);
   const housingSum=Object.values(hou).reduce((s,v)=>s+num(v),0);
-  const transSum=num(tra.gas)+num(tra.carInstall)+num(tra.carMaint)+num(tra.eungpass);
+  const transSum=num(tra.gas)+carInstallOf(D())+num(tra.carMaint)+num(tra.eungpass);
   const livingSum=Object.values(liv).reduce((s,v)=>s+num(v),0);
   const healthSum=Object.values(hea).reduce((s,v)=>s+num(v),0);
   const savingsSum=Object.values(sav).reduce((s,v)=>s+num(v),0);
@@ -624,10 +639,10 @@ function renderPlan(){
   const savPct=ti>0?Math.round(leftover/ti*100):0;
   const expPct=ti>0?Math.round(totalExp/ti*100):0;
 
-  const jiExp=num(hou.rent)+num(hou.management)+num(hou.water)+num(hou.internet)+num(tra.eungpass)+num(liv.food)+num(liv.daily)+num(hea.jiyunInsure)+num(hea.jiyunPilates)+num(sav.jiyunJT)+num(poc.jiyun);
+  const jiExp=num(hou.rent)+num(hou.management)+num(hou.water)+num(hou.internet)+num(hou.interest)+num(tra.eungpass)+num(liv.food)+num(liv.daily)+num(hea.jiyunInsure)+num(hea.jiyunPilates)+num(sav.jiyunJT)+num(poc.jiyun);
   const jiInc=num(inc.jiyunSalary)+num(inc.jiyunBonus);
   const jiPark=jiInc-jiExp;
-  const woExp=num(tra.gas)+num(tra.carInstall)+num(tra.carMaint)+num(hea.woonInsure)+num(hea.woonSoccer)+num(hea.woonPilates)+num(sav.woonJT)+num(poc.woon);
+  const woExp=num(tra.gas)+carInstallOf(D())+num(tra.carMaint)+num(hea.woonInsure)+num(hea.woonSoccer)+num(hea.woonPilates)+num(sav.woonJT)+num(poc.woon);
   const woInc=num(inc.woonSalary)+num(inc.woonBonus);
   const woPark=woInc-woExp;
 
@@ -635,8 +650,8 @@ function renderPlan(){
 
   document.getElementById('plan-content').innerHTML=`
     ${PS('📥 수입',ti,'var(--green)',[PR('income','woonSalary','운혁 급여',true),PR('income','woonBonus','운혁 인센티브',true),PR('income','jiyunSalary','지윤 급여',true),PR('income','jiyunBonus','지윤 인센티브',true)],true)}
-    ${PS('🏠 주거비',housingSum,'',[PR('housing','rent','임대료'),PR('housing','management','관리비'),PR('housing','water','정수기'),PR('housing','internet','인터넷')])}
-    ${PS('🚗 교통비',transSum,'',[PR('transport','gas','기름값'),PR('transport','carInstall','차 할부금'),PR('transport','carMaint','차 유지비'),PR('transport','eungpass','대중교통비')])}
+    ${PS('🏠 주거비',housingSum,'',[PR('housing','rent','임대료'),PR('housing','management','관리비'),PR('housing','water','정수기'),PR('housing','internet','인터넷'),PR('housing','interest','중도금 이자')])}
+    ${PS('🚗 교통비',transSum,'',[PR('transport','gas','기름값'),...(hasCarInstall(D())?[PR('transport','carInstall','차 할부금')]:[]),PR('transport','carMaint','차 유지비'),PR('transport','eungpass','대중교통비')])}
 
     ${PS('🍚 식비 및 생활비',livingSum,'',[PR('living','food','식생활비'),PR('living','daily','생필품')])}
     ${PS('💊 건강 및 보험료',healthSum,'',[PR('health','woonInsure','운혁 보험'),PR('health','jiyunInsure','지윤 보험'),PR('health','woonSoccer','운혁 축구'),PR('health','woonPilates','운혁 필라테스'),PR('health','jiyunPilates','지윤 필라테스')])}
@@ -768,7 +783,7 @@ async function deleteLiving(id){
 }
 
 // ── 지윤소비 ─────────────────────────────────────────────
-const JIYUN_FIXED=['임대료','관리비','정수기','인터넷','교통','보험','필라테스','주택청약'];
+const JIYUN_FIXED=['임대료','관리비','정수기','인터넷','중도금 이자','교통','보험','필라테스','주택청약'];
 const JIYUN_VAR=['핸드폰','구독료','선물','식비','카페','생필품','공부','미용','기타','필수지출'];
 function updateJiyunCats(){
   const fixed=document.getElementById('ji-fixed').value==='O';
@@ -776,7 +791,7 @@ function updateJiyunCats(){
 }
 function renderJiyun(){
   const d=D(),p=d.plan;
-  const jiPlan=num(p.housing.rent)+num(p.housing.management)+num(p.housing.water)+num(p.housing.internet)+num(p.transport.eungpass)+num(p.health.jiyunInsure)+num(p.health.jiyunPilates)+num(p.savings.jiyunJT)+num(p.pocket.jiyun);
+  const jiPlan=num(p.housing.rent)+num(p.housing.management)+num(p.housing.water)+num(p.housing.internet)+num(p.housing.interest)+num(p.transport.eungpass)+num(p.health.jiyunInsure)+num(p.health.jiyunPilates)+num(p.savings.jiyunJT)+num(p.pocket.jiyun);
   const jiUsed=sum(d.jiyun,'금액'),jiSup=d.jiyun.filter(r=>r['지원금여부']==='O').reduce((s,r)=>s+num(r['금액']),0);
   const essUsed=d.jiyun.filter(r=>r['필수지출여부']==='O').reduce((s,r)=>s+num(r['금액']),0);
   const pktUsed=d.jiyun.filter(r=>r['필수지출여부']==='X').reduce((s,r)=>s+num(r['금액']),0);
@@ -785,7 +800,7 @@ function renderJiyun(){
     <div class="mini-grid">
       <div style="font-size:12px;font-weight:700;color:var(--sub);grid-column:1/-1;margin-bottom:-4px">세부 현황</div>
       ${miniProgressHTML('📌 필수지출',essUsed,Math.max(jiPlan-POCKET_LIMIT,1),'var(--accent)')}
-      ${miniProgressHTML('💳 용돈',pktUsed,POCKET_LIMIT,'var(--jiyun)')}
+      ${miniProgressHTML('💳 용돈',pktUsed,POCKET_LIMIT,'var(--jiyun)',true)}
     </div>`;
   const rows=sortRows(d.jiyun,jiSort,'날짜');
   updateFilterDropdown('ji', d.jiyun.map(r=>r['세부구분']).filter(Boolean), jiFilters);
@@ -829,7 +844,7 @@ async function deleteJiyun(id){
 }
 
 // ── 운혁소비 ─────────────────────────────────────────────
-const WOON_FIXED=['기름값','차 할부금','차 유지비','보험','축구','필라테스','주택청약'];
+const WOON_FIXED=['기름값','차 유지비','보험','축구','필라테스','주택청약'];
 const WOON_VAR=['핸드폰','구독료','선물','식비','카페','생필품','공부','미용','기타','필수지출'];
 function updateWoonCats(){
   const fixed=document.getElementById('wo-fixed').value==='O';
@@ -837,7 +852,7 @@ function updateWoonCats(){
 }
 function renderWoon(){
   const d=D(),p=d.plan;
-  const woPlan=num(p.transport.gas)+num(p.transport.carInstall)+num(p.transport.carMaint)+num(p.health.woonInsure)+num(p.health.woonSoccer)+num(p.health.woonPilates)+num(p.savings.woonJT)+num(p.pocket.woon);
+  const woPlan=num(p.transport.gas)+carInstallOf(d)+num(p.transport.carMaint)+num(p.health.woonInsure)+num(p.health.woonSoccer)+num(p.health.woonPilates)+num(p.savings.woonJT)+num(p.pocket.woon);
   const woUsed=sum(d.woon,'금액'),woSup=d.woon.filter(r=>r['지원금여부']==='O').reduce((s,r)=>s+num(r['금액']),0);
   const essUsed=d.woon.filter(r=>r['필수지출여부']==='O').reduce((s,r)=>s+num(r['금액']),0);
   const pktUsed=d.woon.filter(r=>r['필수지출여부']==='X').reduce((s,r)=>s+num(r['금액']),0);
@@ -846,7 +861,7 @@ function renderWoon(){
     <div class="mini-grid">
       <div style="font-size:12px;font-weight:700;color:var(--sub);grid-column:1/-1;margin-bottom:-4px">세부 현황</div>
       ${miniProgressHTML('📌 필수지출',essUsed,Math.max(woPlan-POCKET_LIMIT,1),'var(--accent)')}
-      ${miniProgressHTML('💳 용돈',pktUsed,POCKET_LIMIT,'var(--woon)')}
+      ${miniProgressHTML('💳 용돈',pktUsed,POCKET_LIMIT,'var(--woon)',true)}
     </div>`;
   const rows=sortRows(d.woon,woSort,'날짜');
   updateFilterDropdown('wo', d.woon.map(r=>r['세부구분']).filter(Boolean), woFilters);
@@ -908,7 +923,7 @@ function renderParking(){
   tbody.innerHTML=sortedPk.map(r=>{
     const person=r['사람'];
     const bc=person==='지윤'?'badge-jiyun':person==='운혁'?'badge-woon':person==='이월잔액'?'badge-joint':'badge-joint';
-    const pStyle=person==='이월잔액'?'background:var(--yellow-light);color:var(--yellow)':'';
+    const pStyle=person==='이월잔액'?'background:var(--yellow-light);color:var(--yellow)':person==='대출 상환(350)'?'background:var(--red-light);color:var(--red)':'';
     return `<tr>
       <td>${r['날짜']}</td>
       <td><span class="badge ${bc}" style="${pStyle}">${person}</span></td>
@@ -1164,7 +1179,7 @@ function editLiving(id){
 function editJiyun(id){
   const r=D().jiyun.find(x=>String(x.id)===String(id));
   if(!r)return;
-  const FIXED=['임대료','관리비','정수기','인터넷','교통','보험','필라테스','주택청약'];
+  const FIXED=['임대료','관리비','정수기','인터넷','중도금 이자','교통','보험','필라테스','주택청약'];
   const VAR=['핸드폰','구독료','선물','식비','카페','생필품','공부','미용','기타','필수지출'];
   const isFixed=r['필수지출여부']==='O';
   const cats=isFixed?FIXED:VAR;
@@ -1227,7 +1242,7 @@ function editParking(id){
   showModal(
     '<div style="font-weight:700;font-size:15px;margin-bottom:14px">파킹통장 수정</div>'
     +fieldRow('날짜', inp('e-date','date',r['날짜']))
-    +fieldRow('사람', sel('e-person',['공동','지윤','운혁','이월잔액'],r['사람']))
+    +fieldRow('사람', sel('e-person',['공동','지윤','운혁','이월잔액','대출 상환(350)'],r['사람']))
     +fieldRow('내용', inp('e-desc','text',r['내용']))
     +fieldRow('수입(원)', inp('e-income','number',r['수입']||''))
     +fieldRow('지출(원)', inp('e-expense','number',r['지출']||'')),
@@ -1256,8 +1271,8 @@ function renderSettle(){
   const inc=p.income||{}, hou=p.housing||{}, tra=p.transport||{};
   const liv=p.living||{}, hea=p.health||{}, sav=p.savings||{}, poc=p.pocket||{};
   // 계획 금액 계산
-  const jiPlan=num(hou.rent)+num(hou.management)+num(hou.water)+num(hou.internet)+num(tra.eungpass)+num(hea.jiyunInsure)+num(hea.jiyunPilates)+num(sav.jiyunJT)+num(poc.jiyun);
-  const woPlan=num(tra.gas)+num(tra.carInstall)+num(tra.carMaint)+num(hea.woonInsure)+num(hea.woonSoccer)+num(hea.woonPilates)+num(sav.woonJT)+num(poc.woon);
+  const jiPlan=num(hou.rent)+num(hou.management)+num(hou.water)+num(hou.internet)+num(hou.interest)+num(tra.eungpass)+num(hea.jiyunInsure)+num(hea.jiyunPilates)+num(sav.jiyunJT)+num(poc.jiyun);
+  const woPlan=num(tra.gas)+carInstallOf(D())+num(tra.carMaint)+num(hea.woonInsure)+num(hea.woonSoccer)+num(hea.woonPilates)+num(sav.woonJT)+num(poc.woon);
   const jiUsed=sum(d.jiyun,'금액');
   const woUsed=sum(d.woon,'금액');
 
@@ -1304,17 +1319,18 @@ function renderSettle(){
 
   var incPlan=num(inc.woonSalary)+num(inc.woonBonus)+num(inc.jiyunSalary)+num(inc.jiyunBonus);
 
-  var houP=num(hou.rent)+num(hou.management)+num(hou.water)+num(hou.internet);
-  var houA=(jiMap['임대료']||0)+(jiMap['관리비']||0)+(jiMap['정수기']||0)+(jiMap['인터넷']||0);
+  var houP=num(hou.rent)+num(hou.management)+num(hou.water)+num(hou.internet)+num(hou.interest);
+  var houA=(jiMap['임대료']||0)+(jiMap['관리비']||0)+(jiMap['정수기']||0)+(jiMap['인터넷']||0)+(jiMap['중도금 이자']||0);
   var houHTML=row('임대료',num(hou.rent),jiMap['임대료']||0)
     +row('관리비',num(hou.management),jiMap['관리비']||0)
     +row('정수기',num(hou.water),jiMap['정수기']||0)
-    +row('인터넷',num(hou.internet),jiMap['인터넷']||0);
+    +row('인터넷',num(hou.internet),jiMap['인터넷']||0)
+    +row('중도금 이자',num(hou.interest),jiMap['중도금 이자']||0);
 
-  var traP=num(tra.gas)+num(tra.carInstall)+num(tra.carMaint)+num(tra.eungpass);
+  var traP=num(tra.gas)+carInstallOf(D())+num(tra.carMaint)+num(tra.eungpass);
   var traA=(woMap['기름값']||0)+(woMap['차 할부금']||0)+(woMap['차 유지비']||0)+(jiMap['교통']||0);
   var traHTML=row('기름값',num(tra.gas),woMap['기름값']||0)
-    +row('차 할부금',num(tra.carInstall),woMap['차 할부금']||0)
+    +(hasCarInstall(d)?row('차 할부금',carInstallOf(d),woMap['차 할부금']||0):'')
     +row('차 유지비',num(tra.carMaint),woMap['차 유지비']||0)
     +row('대중교통비',num(tra.eungpass),jiMap['교통']||0);
 
@@ -1476,8 +1492,8 @@ saveComment._timer=null;
 function updateTransferResult(){
   const d=D(), p=d.plan||{};
   const hou=p.housing||{}, tra=p.transport||{}, liv=p.living||{}, hea=p.health||{}, sav=p.savings||{}, poc=p.pocket||{};
-  const jiPlan=num(hou.rent)+num(hou.management)+num(hou.water)+num(hou.internet)+num(tra.eungpass)+num(hea.jiyunInsure)+num(hea.jiyunPilates)+num(sav.jiyunJT)+num(poc.jiyun);
-  const woPlan=num(tra.gas)+num(tra.carInstall)+num(tra.carMaint)+num(hea.woonInsure)+num(hea.woonSoccer)+num(hea.woonPilates)+num(sav.woonJT)+num(poc.woon);
+  const jiPlan=num(hou.rent)+num(hou.management)+num(hou.water)+num(hou.internet)+num(hou.interest)+num(tra.eungpass)+num(hea.jiyunInsure)+num(hea.jiyunPilates)+num(sav.jiyunJT)+num(poc.jiyun);
+  const woPlan=num(tra.gas)+carInstallOf(D())+num(tra.carMaint)+num(hea.woonInsure)+num(hea.woonSoccer)+num(hea.woonPilates)+num(sav.woonJT)+num(poc.woon);
   const livP=num(liv.food)+num(liv.daily);
   const jiUsed=sum(d.jiyun,'금액'), woUsed=sum(d.woon,'금액'), livTotal=sum(d.living,'금액');
   const jiSup=d.jiyun.filter(r=>r['지원금여부']==='O').reduce((s,r)=>s+num(r['금액']),0);
